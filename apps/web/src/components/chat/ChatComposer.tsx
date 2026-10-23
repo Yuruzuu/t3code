@@ -3478,7 +3478,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (isInsideRestingComposerControlScope(event.target)) return;
         composerMentionDragHandlers.onDrop(event);
       }}
-      className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
+      className="relative mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
@@ -3988,6 +3988,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ) : null}
           </div>
         </ComposerSurface.Main>
+      </div>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-3 -translate-x-1/2 translate-y-1 scale-95 whitespace-nowrap rounded-lg border bg-popover px-3 py-1.5 text-sm text-popover-foreground opacity-0 shadow-lg transition-[opacity,translate,scale] duration-200 ease-out motion-reduce:transition-none in-data-[thread-context-dragging]:pointer-events-auto in-data-[thread-context-dragging]:translate-y-0 in-data-[thread-context-dragging]:scale-100 in-data-[thread-context-dragging]:opacity-100"
+      >
+        Drop to reference chat
       </div>
     </form>
   );

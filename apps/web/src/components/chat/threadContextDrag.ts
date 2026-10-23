@@ -31,6 +31,9 @@ export function useThreadContextDrop(
 
 const DROP_TARGET_ATTRIBUTE = "data-thread-context-drop";
 const DROP_OVER_ATTRIBUTE = "data-thread-context-over";
+// Set on <html> so drop targets can reveal their hints with CSS alone; subscribing
+// them to the ghost store would re-render the composer on every pointer move.
+const DRAGGING_ATTRIBUTE = "data-thread-context-dragging";
 
 export interface ThreadContextDragGhost {
   readonly x: number;
@@ -79,12 +82,14 @@ export function moveThreadContextDrag(
     target?.setAttribute(DROP_OVER_ATTRIBUTE, "true");
     overTarget = target;
   }
+  if (ghost === null) document.documentElement.setAttribute(DRAGGING_ATTRIBUTE, "true");
   setGhost({ x: point.x, y: point.y, ...label });
 }
 
 export function endThreadContextDrag() {
   overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
   overTarget = null;
+  document.documentElement.removeAttribute(DRAGGING_ATTRIBUTE);
   setGhost(null);
 }
 
