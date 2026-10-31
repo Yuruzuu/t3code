@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import {
@@ -52,8 +52,15 @@ export default function SideChatPane(props: {
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack, { reportFailure: false });
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
-  const [bringingBack, setBringingBack] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const threadKey = scopedThreadKey(threadRef);
+  const [bringingBackThreadKeys, setBringingBackThreadKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [deletingThreadKeys, setDeletingThreadKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const bringingBack = bringingBackThreadKeys.has(threadKey);
+  const deleting = deletingThreadKeys.has(threadKey);
   const mergeRun = projection ? resolveLatestMergeBackRun(projection) : null;
   // A pending merge-back would fail the main thread's queued message, so the server refuses it.
   const bringBackBlockedReason = !canOperate
@@ -66,12 +73,16 @@ export default function SideChatPane(props: {
 
   const bringBack = async () => {
     if (bringBackBlockedReason !== null || mergeRun === null || bringingBack) return;
-    setBringingBack(true);
+    setBringingBackThreadKeys((current) => new Set(current).add(threadKey));
     const result = await mergeBack({
       environmentId: parentRef.environmentId,
       input: { sourceThreadId: threadId, targetThreadId: parentRef.threadId, runId: mergeRun.id },
     });
-    setBringingBack(false);
+    setBringingBackThreadKeys((current) => {
+      const next = new Set(current);
+      next.delete(threadKey);
+      return next;
+    });
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
@@ -104,12 +115,16 @@ export default function SideChatPane(props: {
       );
       if (confirmed._tag === "Failure" || !confirmed.value) return;
     }
-    setDeleting(true);
+    setDeletingThreadKeys((current) => new Set(current).add(threadKey));
     const result = await deleteThread({
       environmentId: parentRef.environmentId,
       input: { threadId },
     });
-    setDeleting(false);
+    setDeletingThreadKeys((current) => {
+      const next = new Set(current);
+      next.delete(threadKey);
+      return next;
+    });
     if (result._tag === "Success") {
       useRightPanelStore.getState().closeSurface(parentRef, `side-chat:${threadId}`);
     } else if (!isAtomCommandInterrupted(result)) {
