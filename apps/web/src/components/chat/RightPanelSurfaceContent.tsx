@@ -172,7 +172,6 @@ export function RightPanelSurfaceContent(props: {
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (
         <SideChatPane
-          key={surface.id}
           parentRef={threadRef}
           threadId={surface.threadId}
           parentPanel={props.sideChatParentPanel}
