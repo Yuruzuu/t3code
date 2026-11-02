@@ -168,6 +168,24 @@ function sameApartFromStreamedAssistantText(
   );
 }
 
+// Forked threads can repeat an item id, and the first row with it wins. A replacement hint
+// says only one row differs, so the previous first match holds unless that row changes it.
+function firstRowIndexWithItemId(
+  previous: OrchestrationV2ThreadProjection["visibleTurnItems"],
+  next: OrchestrationV2ThreadProjection["visibleTurnItems"],
+  previousIndex: number,
+  itemId: string,
+): number {
+  if (previous === next) return previousIndex;
+  const replacedIndex = getProjectionArrayReplacementIndex(previous, next);
+  if (replacedIndex === undefined) return next.findIndex((row) => row.item.id === itemId);
+  if (previousIndex !== -1 && replacedIndex > previousIndex) return previousIndex;
+  if (next[replacedIndex]!.item.id === itemId) return replacedIndex;
+  return replacedIndex === previousIndex
+    ? next.findIndex((row) => row.item.id === itemId)
+    : previousIndex;
+}
+
 /**
  * Whether `previous` and `next` have the same ThreadStructure: they differ
  * only by text streamed into existing assistant and reasoning items or by a
@@ -305,10 +323,13 @@ export function createEnvironmentThreadDetailAtoms<E>(
     const separator = key.lastIndexOf("\u0000");
     const thread = key.slice(0, separator);
     const itemId = key.slice(separator + 1);
+    let previousRows = EMPTY_VISIBLE_TURN_ITEMS;
+    let firstIndex = -1;
     return Atom.make((get) => {
-      const item = get(visibleTurnItemsAtomFamily(thread)).find(
-        (visibleItem) => visibleItem.item.id === itemId,
-      )?.item;
+      const rows = get(visibleTurnItemsAtomFamily(thread));
+      firstIndex = firstRowIndexWithItemId(previousRows, rows, firstIndex, itemId);
+      previousRows = rows;
+      const item = rows[firstIndex]?.item;
       return item?.type === "assistant_message" ? item.text : null;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-assistant-message-text:${key}`));
   });
