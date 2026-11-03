@@ -962,24 +962,33 @@ describe("pullCurrentBranch", () => {
         );
         const tracer = Tracer.make({
           span(options) {
+            const span = new Tracer.NativeSpan(options);
             if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
-              Deferred.doneUnsafe(targetEntered, Effect.void);
+              const attribute = span.attribute.bind(span);
+              span.attribute = (key, value) => {
+                attribute(key, value);
+                if (key === "statusFetch.joining") Deferred.doneUnsafe(targetEntered, Effect.void);
+              };
             }
-            return new Tracer.NativeSpan(options);
+            return span;
           },
         });
         yield* Effect.gen(function* () {
+          const blockerStatuses = [];
           for (const blocker of blockers) {
-            yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild);
+            blockerStatuses.push(yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild));
           }
           yield* Deferred.await(blockersStarted);
-          yield* driver
+          const targetStatus = yield* driver
             .statusDetailsRemote(cwd)
             .pipe(Effect.withTracer(tracer), Effect.forkChild({ startImmediately: true }));
           yield* Deferred.await(targetEntered);
           const result = yield* driver.pullCurrentBranch(cwd);
           assert.equal(result.status, "pulled");
           assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+          yield* Deferred.succeed(release, undefined);
+          yield* Effect.forEach(blockerStatuses, Fiber.join, { concurrency: "unbounded" });
+          yield* Fiber.join(targetStatus);
           assert.isFalse(targetFetchStarted);
         }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
       }),
@@ -1056,99 +1065,148 @@ describe("pullCurrentBranch", () => {
     ).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("releases a claimed status fetch when Pull fails", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { cwd } = yield* cloneBehindRemote;
-        yield* writeTextFile(cwd, "local.txt", "local\n");
-        yield* git(cwd, ["add", "local.txt"]);
-        yield* git(cwd, ["commit", "-m", "local commit"]);
-        const blockers: string[] = [];
-        for (let index = 0; index < 4; index++) {
-          const blocker = yield* cloneBehindRemote;
-          blockers.push(NodeFS.realpathSync.native(blocker.cwd));
-        }
-        const targetPath = NodeFS.realpathSync.native(cwd);
-        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const release = yield* Deferred.make<void>();
-        const blockersStarted = yield* Deferred.make<void>();
-        const targetEntered = yield* Deferred.make<void>();
-        const targetFetchStarted = yield* Deferred.make<void>();
-        let running = 0;
-        let targetFetches = 0;
-        let waiterSucceeded = false;
-        let targetFetchExitCode: number | undefined;
-        const spawner = ChildProcessSpawner.make((command) =>
-          Effect.gen(function* () {
-            const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || !command.args.includes("fetch"))
-              return handle;
-            const commandCwd = String(command.options.cwd);
-            if (commandCwd === targetPath) {
-              targetFetches++;
-              yield* Deferred.succeed(targetFetchStarted, undefined);
-              return ChildProcessSpawner.makeHandle({
-                ...handle,
-                exitCode: handle.exitCode.pipe(
-                  Effect.tap((exitCode) =>
-                    Effect.sync(() => {
-                      targetFetchExitCode = exitCode;
-                    }),
-                  ),
-                ),
-              });
-            }
-            if (blockers.includes(commandCwd)) {
-              running++;
-              if (running === 4) yield* Deferred.succeed(blockersStarted, undefined);
-              yield* Deferred.await(release);
-            }
-            return handle;
-          }),
-        );
-        const driver = yield* makeGitVcsDriverCore().pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        );
-        const tracer = Tracer.make({
-          span(options) {
-            const span = new Tracer.NativeSpan(options);
-            if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
-              const end = span.end.bind(span);
-              span.end = (endTime, exit) => {
-                waiterSucceeded = Exit.isSuccess(exit);
-                end(endTime, exit);
-              };
-              Deferred.doneUnsafe(targetEntered, Effect.void);
-            }
-            return span;
-          },
-        });
-        yield* Effect.gen(function* () {
-          for (const blocker of blockers) {
-            yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild);
+  it.effect.each(["diverged", "interrupted", "spawn-failure", "fetch-failure"] as const)(
+    "falls back to the claimed status fetch when Pull is %s",
+    (failure) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { cwd } = yield* cloneBehindRemote;
+          if (failure === "diverged") {
+            yield* writeTextFile(cwd, "local.txt", "local\n");
+            yield* git(cwd, ["add", "local.txt"]);
+            yield* git(cwd, ["commit", "-m", "local commit"]);
           }
-          yield* Deferred.await(blockersStarted);
-          const status = yield* driver
-            .statusDetailsRemote(cwd)
-            .pipe(Effect.withTracer(tracer), Effect.forkChild({ startImmediately: true }));
-          yield* Deferred.await(targetEntered);
-          const error = yield* Effect.flip(driver.pullCurrentBranch(cwd));
-          assert.equal(error.operation, "GitVcsDriver.pullCurrentBranch.pull");
-          assert.equal(error.detail, "git pull failed");
-          assert.notEqual(error.exitCode, 0);
-          yield* Fiber.join(status);
-          assert.isTrue(waiterSucceeded);
-          assert.equal(targetFetches, 0);
-          yield* Deferred.succeed(release, undefined);
-          yield* TestClock.adjust("16 seconds");
-          const refreshed = yield* driver.statusDetailsRemote(cwd).pipe(Effect.forkChild);
-          yield* Deferred.await(targetFetchStarted);
-          assert.isTrue((yield* Fiber.join(refreshed)).isRepo);
-          assert.equal(targetFetches, 1);
-          assert.equal(targetFetchExitCode, 0);
-        }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
-      }),
-    ).pipe(Effect.provide(layerTest)),
+          const blockers: string[] = [];
+          for (let index = 0; index < 4; index++) {
+            const blocker = yield* cloneBehindRemote;
+            blockers.push(NodeFS.realpathSync.native(blocker.cwd));
+          }
+          const targetPath = NodeFS.realpathSync.native(cwd);
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const release = yield* Deferred.make<void>();
+          const blockersStarted = yield* Deferred.make<void>();
+          const targetEntered = yield* Deferred.make<void>();
+          const targetFetchStarted = yield* Deferred.make<void>();
+          const pullBeforeFetch = yield* Deferred.make<void>();
+          const releasePull = yield* Deferred.make<void>();
+          let running = 0;
+          let targetFetches = 0;
+          let waiterSucceeded = false;
+          let targetFetchExitCode: number | undefined;
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              if (ChildProcess.isStandardCommand(command)) {
+                const commandCwd = NodeFS.realpathSync.native(String(command.options.cwd));
+                if (
+                  commandCwd === targetPath &&
+                  command.args.includes("pull") &&
+                  (failure === "spawn-failure" || failure === "fetch-failure")
+                ) {
+                  return yield* PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "ChildProcess",
+                    method: "spawn",
+                  });
+                }
+                if (
+                  commandCwd === targetPath &&
+                  failure === "interrupted" &&
+                  command.args[0] === "rev-parse" &&
+                  command.args[1] === "HEAD" &&
+                  command.args.length === 2
+                ) {
+                  yield* Deferred.succeed(pullBeforeFetch, undefined);
+                  yield* Deferred.await(releasePull);
+                }
+              }
+              const handle = yield* delegate.spawn(command);
+              if (!ChildProcess.isStandardCommand(command) || !command.args.includes("fetch"))
+                return handle;
+              const commandCwd = String(command.options.cwd);
+              if (commandCwd === targetPath) {
+                targetFetches++;
+                yield* Deferred.succeed(targetFetchStarted, undefined);
+                return ChildProcessSpawner.makeHandle({
+                  ...handle,
+                  exitCode: handle.exitCode.pipe(
+                    Effect.tap((exitCode) =>
+                      Effect.sync(() => {
+                        targetFetchExitCode = exitCode;
+                      }),
+                    ),
+                  ),
+                });
+              }
+              if (blockers.includes(commandCwd)) {
+                running++;
+                if (running === 4) yield* Deferred.succeed(blockersStarted, undefined);
+                yield* Deferred.await(release);
+              }
+              return handle;
+            }),
+          );
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+          const tracer = Tracer.make({
+            span(options) {
+              const span = new Tracer.NativeSpan(options);
+              if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
+                const end = span.end.bind(span);
+                span.end = (endTime, exit) => {
+                  waiterSucceeded = Exit.isSuccess(exit);
+                  end(endTime, exit);
+                };
+                Deferred.doneUnsafe(targetEntered, Effect.void);
+              }
+              return span;
+            },
+          });
+          yield* Effect.gen(function* () {
+            for (const blocker of blockers) {
+              yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild);
+            }
+            yield* Deferred.await(blockersStarted);
+            const status = yield* driver
+              .statusDetailsRemote(cwd)
+              .pipe(Effect.withTracer(tracer), Effect.forkChild({ startImmediately: true }));
+            yield* Deferred.await(targetEntered);
+            if (failure === "interrupted") {
+              const pull = yield* driver.pullCurrentBranch(cwd).pipe(Effect.forkChild);
+              yield* Deferred.await(pullBeforeFetch);
+              yield* Fiber.interrupt(pull);
+              const exit = yield* Fiber.await(pull);
+              assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
+            } else {
+              const error = yield* Effect.flip(driver.pullCurrentBranch(cwd));
+              assert.equal(error.operation, "GitVcsDriver.pullCurrentBranch.pull");
+              if (failure === "diverged") {
+                assert.equal(error.detail, "git pull failed");
+                assert.notEqual(error.exitCode, 0);
+              }
+            }
+            assert.equal(targetFetches, 0);
+            if (failure === "fetch-failure") {
+              yield* git(cwd, ["remote", "set-url", "origin", `${cwd}/missing.git`]);
+            }
+            yield* Deferred.succeed(release, undefined);
+            yield* Deferred.await(targetFetchStarted);
+            assert.isTrue((yield* Fiber.join(status)).isRepo);
+            assert.equal(waiterSucceeded, failure !== "fetch-failure");
+            assert.equal(targetFetches, 1);
+            assert.isDefined(targetFetchExitCode);
+            if (failure === "fetch-failure") assert.notEqual(targetFetchExitCode, 0);
+            else assert.equal(targetFetchExitCode, 0);
+          }).pipe(
+            Effect.ensuring(
+              Effect.all([
+                Deferred.succeed(release, undefined),
+                Deferred.succeed(releasePull, undefined),
+              ]),
+            ),
+          );
+        }),
+      ).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("waits for a running status fetch before starting Pull", () =>
@@ -1204,6 +1262,7 @@ describe("pullCurrentBranch", () => {
             .pipe(Effect.withTracer(tracer), Effect.forkChild({ startImmediately: true }));
           yield* Deferred.await(pullResolvedCommonDir);
           assert.isFalse(yield* Deferred.isDone(pullStarted));
+          assert.isUndefined(pull.pollUnsafe());
           yield* Deferred.succeed(releaseFetch, undefined);
           const result = yield* Fiber.join(pull);
           assert.equal(result.status, "pulled");

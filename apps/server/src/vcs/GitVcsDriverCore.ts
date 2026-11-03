@@ -953,7 +953,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   type StatusFetchState = {
     phase: "queued" | "running" | "claimed";
     claimed: Deferred.Deferred<void>;
-    finished: Deferred.Deferred<void>;
+    finished: Deferred.Deferred<boolean>;
   };
   const statusFetches = new Map<
     string,
@@ -1371,7 +1371,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const pending = statusFetches.get(key);
         if (pending) return pending.fiber;
         const claimed = yield* Deferred.make<void>();
-        const finished = yield* Deferred.make<void>();
+        const finished = yield* Deferred.make<boolean>();
         const state: StatusFetchState = { phase: "queued", claimed, finished };
         // Frequent poll deadlines and disconnected clients must not interrupt a
         // healthy writer. A separate safety limit prevents a hung transport from
@@ -1402,7 +1402,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ).pipe(statusFetchProcesses.withPermits(1)),
           Deferred.await(claimed).pipe(Effect.as(false)),
         ).pipe(
-          Effect.flatMap((completed) => (completed ? Effect.void : Deferred.await(finished))),
+          Effect.flatMap((completed) =>
+            completed
+              ? Effect.void
+              : Deferred.await(finished).pipe(
+                  Effect.flatMap((succeeded) =>
+                    succeeded ? Effect.void : fetch.pipe(statusFetchProcesses.withPermits(1)),
+                  ),
+                ),
+          ),
           Effect.onExit(() =>
             Effect.sync(() => {
               if (statusFetches.get(key)?.state === state) statusFetches.delete(key);
@@ -1414,6 +1422,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return started;
       }),
     );
+    yield* Effect.annotateCurrentSpan("statusFetch.joining", true);
     const result = yield* Fiber.join(fiber).pipe(
       Effect.timeoutOption(STATUS_UPSTREAM_REFRESH_TIMEOUT),
     );
@@ -2874,7 +2883,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           Effect.gen(function* () {
             if (pending.state.phase !== "queued") return false;
             pending.state.phase = "claimed";
-            yield* Effect.addFinalizer(() => Deferred.succeed(pending.state.finished, undefined));
+            yield* Effect.addFinalizer((exit) =>
+              Deferred.succeed(pending.state.finished, Exit.isSuccess(exit)),
+            );
             yield* Deferred.succeed(pending.state.claimed, undefined);
             return true;
           }),
