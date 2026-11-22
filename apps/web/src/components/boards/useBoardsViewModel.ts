@@ -5,7 +5,9 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { boardThreadPageSize } from "@t3tools/client-runtime/message-board";
 import {
   executeAtomQuery,
+  runAtomCommand,
   squashAtomCommandFailure,
+  type AtomCommand,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import type {
@@ -85,6 +87,10 @@ const agentActivities = Atom.family((environmentId: EnvironmentId) =>
     });
   }),
 );
+
+function runBoardCommand<W, A, E>(command: AtomCommand<W, A, E>, input: W) {
+  return runAtomCommand(appAtomRegistry, command, input, { reportFailure: false });
+}
 
 function requireSuccess<A, E>(result: AtomCommandResult<A, E>): A {
   if (AsyncResult.isSuccess(result)) return result.value;
@@ -212,12 +218,13 @@ export function useBoardsViewModel(): BoardsViewModel {
     // Posts only count as read while someone can see them.
     const markRead = () => {
       if (document.visibilityState !== "visible") return;
-      void messageBoardAtoms.markRead
-        .run(appAtomRegistry, { environmentId, input: { rootId: openRootId } })
-        .then((result) => {
-          if (current && AsyncResult.isFailure(result))
-            setActionError(formatEnvironmentQueryError(result.cause));
-        });
+      void runBoardCommand(messageBoardAtoms.markRead, {
+        environmentId,
+        input: { rootId: openRootId },
+      }).then((result) => {
+        if (current && AsyncResult.isFailure(result))
+          setActionError(formatEnvironmentQueryError(result.cause));
+      });
     };
     markRead();
     document.addEventListener("visibilitychange", markRead);
@@ -365,7 +372,7 @@ export function useBoardsViewModel(): BoardsViewModel {
       runAction(async () => {
         if (environmentId === null || boardTreeId === null) return;
         requireSuccess(
-          await messageBoardAtoms.markRead.run(appAtomRegistry, {
+          await runBoardCommand(messageBoardAtoms.markRead, {
             environmentId,
             input: { channelName, boardTreeId },
           }),
@@ -376,7 +383,7 @@ export function useBoardsViewModel(): BoardsViewModel {
       if (environmentId === null) throw new Error("Connect to an environment first.");
       try {
         const { post } = requireSuccess(
-          await messageBoardAtoms.post.run(appAtomRegistry, {
+          await runBoardCommand(messageBoardAtoms.post, {
             environmentId,
             input: { ...input, ...(boardTreeId === null ? {} : { boardTreeId }) },
           }),
@@ -399,7 +406,7 @@ export function useBoardsViewModel(): BoardsViewModel {
         throw new Error("Load the current discussion first.");
       try {
         requireSuccess(
-          await messageBoardAtoms.assignLead.run(appAtomRegistry, {
+          await runBoardCommand(messageBoardAtoms.assignLead, {
             environmentId,
             input: {
               rootId: loadedThread.summary.root.id,
@@ -423,7 +430,7 @@ export function useBoardsViewModel(): BoardsViewModel {
         throw new Error("Load the current discussion first.");
       try {
         requireSuccess(
-          await messageBoardAtoms.updateContext.run(appAtomRegistry, {
+          await runBoardCommand(messageBoardAtoms.updateContext, {
             environmentId,
             input: {
               rootId: loadedThread.summary.root.id,
@@ -447,7 +454,7 @@ export function useBoardsViewModel(): BoardsViewModel {
         throw new Error("Load the current discussion first.");
       try {
         requireSuccess(
-          await messageBoardAtoms.reassignRequest.run(appAtomRegistry, {
+          await runBoardCommand(messageBoardAtoms.reassignRequest, {
             environmentId,
             input: {
               rootId: loadedThread.summary.root.id,
@@ -473,7 +480,7 @@ export function useBoardsViewModel(): BoardsViewModel {
         throw new Error("Load the current discussion first.");
       try {
         requireSuccess(
-          await messageBoardAtoms.resumeRequest.run(appAtomRegistry, {
+          await runBoardCommand(messageBoardAtoms.resumeRequest, {
             environmentId,
             input: {
               rootId: loadedThread.summary.root.id,
@@ -498,7 +505,7 @@ export function useBoardsViewModel(): BoardsViewModel {
         throw new Error("Load the current discussion first.");
       try {
         requireSuccess(
-          await messageBoardAtoms.closeDiscussion.run(appAtomRegistry, {
+          await runBoardCommand(messageBoardAtoms.closeDiscussion, {
             environmentId,
             input: {
               rootId: loadedThread.summary.root.id,
@@ -521,7 +528,7 @@ export function useBoardsViewModel(): BoardsViewModel {
         throw new Error("Load the current discussion first.");
       try {
         requireSuccess(
-          await messageBoardAtoms.reopenDiscussion.run(appAtomRegistry, {
+          await runBoardCommand(messageBoardAtoms.reopenDiscussion, {
             environmentId,
             input: {
               rootId: loadedThread.summary.root.id,
@@ -543,7 +550,7 @@ export function useBoardsViewModel(): BoardsViewModel {
       if (environmentId === null) return;
       void runAction(async () => {
         requireSuccess(
-          await messageBoardAtoms.react.run(appAtomRegistry, {
+          await runBoardCommand(messageBoardAtoms.react, {
             environmentId,
             input: { postId, emoji, active },
           }),
